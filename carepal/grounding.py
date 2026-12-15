@@ -12,14 +12,12 @@ import unicodedata
 from .schema import DailyReport, Extraction, Rejected, Vitals
 
 _DEVANAGARI_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
-_PUNCT_EDGES = " \\t\\r\\n\\\"'“”‘’.,;:!?-–—()[]"
-_NUM = re.compile(r"\\d+(?:[.,]\\d+)?")
-# Words which explicitly negate the presence/measurement of a vital. These
-# are intentionally conservative: uncertain language is left for a human.
+_PUNCT_EDGES = " \t\r\n\"'“”‘’.,;:!?-–—()[]"
+_NUM = re.compile(r"\d+(?:[.,]\d+)?")
 _NEGATION_PATTERNS = (
-    re.compile(r"\\b(?:no|not|without|never|denies|denied|absent)\\b", re.I),
+    re.compile(r"\b(?:no|not|without|never|denies|denied|absent)\b", re.I),
     re.compile(r"(?:नहीं|नही|नहीं है|नही है|नहीं था|नही था|नहीं हुई|नही हुई)"),
-    re.compile(r"\\b(?:nahi|nahin|nhi|nahi hai|nahin hai)\\b", re.I),
+    re.compile(r"\b(?:nahi|nahin|nhi|nahi hai|nahin hai)\b", re.I),
 )
 
 
@@ -27,7 +25,7 @@ def normalise(text: str) -> str:
     """Normalise for comparison only (never for display)."""
     text = unicodedata.normalize("NFC", text).translate(_DEVANAGARI_DIGITS)
     text = text.casefold()
-    text = re.sub(r"\\s+", " ", text)
+    text = re.sub(r"\s+", " ", text)
     return text.strip(_PUNCT_EDGES)
 
 
@@ -43,10 +41,6 @@ def numbers_in(text: str) -> set[str]:
     return {n.replace(",", ".") for n in _NUM.findall(t)}
 
 
-def _has_negation(text: str) -> bool:
-    return any(pattern.search(text) for pattern in _NEGATION_PATTERNS)
-
-
 def _verify_vitals(v: Vitals, note: str, rejected: list[Rejected]) -> Vitals:
     cleaned = Vitals()
     for name in Vitals.model_fields:
@@ -60,10 +54,6 @@ def _verify_vitals(v: Vitals, note: str, rejected: list[Rejected]) -> Vitals:
 
         quote_numbers = numbers_in(item.quote)
         value_numbers = numbers_in(item.value)
-
-        # A vital is a measurement, not a qualitative phrase. Requiring a
-        # numeric source prevents phrases such as "no fever" becoming a
-        # fabricated temperature or a qualitative value like "normal".
         if not quote_numbers or not value_numbers:
             rejected.append(
                 Rejected(
@@ -108,9 +98,7 @@ def verify(note: str, ex: Extraction, summary_language: str, date: str | None = 
     out.vitals = _verify_vitals(ex.vitals, note, rejected)
     out.meals = _keep_grounded(ex.meals, "meals", note, rejected)
 
-    # A medicine can have a grounded name/status quote but an unsupported
-    # dose. Keep the grounded medicine and drop only the unsafe dose.
-    for i, medicine in enumerate(_keep_grounded(ex.medicines, "medicines", note, rejected)):
+    for medicine in _keep_grounded(ex.medicines, "medicines", note, rejected):
         if medicine.dose and numbers_in(medicine.dose) - numbers_in(medicine.quote):
             warnings.append(
                 f"Removed unsupported dose '{medicine.dose}' for {medicine.name}; please verify against the medication record."
