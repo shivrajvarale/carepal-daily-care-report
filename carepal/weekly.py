@@ -14,8 +14,6 @@ from .llm import LLM, LLMError
 from .prompts import weekly_system
 from .schema import DailyReport, WeeklyLine, WeeklySummary
 
-_ALLOWED_SMALL = {str(i) for i in range(1, 8)}  # "7 days", "3 days"
-
 
 def compute_stats(reports: list[DailyReport]) -> dict:
     vitals: dict[str, list[dict]] = defaultdict(list)
@@ -83,7 +81,9 @@ def generate_weekly(reports: list[DailyReport], llm: LLM, summary_language: str 
     except Exception as e:
         raise LLMError("The model did not return a usable weekly summary. Please try again.") from e
 
-    allowed_numbers = numbers_in(payload_text) | _ALLOWED_SMALL
+    # Only numbers present in the computed facts/day payload are allowed.
+    # Do not whitelist 1-7 globally: that could let the model invent values.
+    allowed_numbers = numbers_in(payload_text)
     kept, warnings = [], []
     valid_days = set(range(1, len(reports) + 1))
     for ln in lines:
