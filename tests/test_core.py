@@ -163,7 +163,7 @@ def test_gemini_client_uses_bounded_request_timeout(monkeypatch):
     assert client_options["http_options"].timeout == 30_000
 
 
-def test_gemini_limits_transient_retries_to_one(monkeypatch):
+def test_gemini_uses_bounded_transient_retries(monkeypatch):
     calls = []
 
     class FakeTypes:
@@ -184,7 +184,7 @@ def test_gemini_limits_transient_retries_to_one(monkeypatch):
     with pytest.raises(LLMError):
         llm.generate_json("system", "user")
 
-    assert len(calls) == 2
+    assert len(calls) == 4
 
 
 def test_gemini_falls_back_after_deadline(monkeypatch):
@@ -210,7 +210,40 @@ def test_gemini_falls_back_after_deadline(monkeypatch):
     monkeypatch.setattr("carepal.config.GEMINI_FALLBACK_MODEL", "fallback-model")
 
     assert llm.generate_json("system", "user") == '{"summary": []}'
-    assert calls == ["report-model", "report-model", "fallback-model"]
+    assert calls == [
+        "report-model",
+        "report-model",
+        "report-model",
+        "report-model",
+        "fallback-model",
+    ]
+
+
+def test_gemini_honours_provider_retry_delay(monkeypatch):
+    calls = []
+    delays = []
+
+    class FakeTypes:
+        GenerateContentConfig = staticmethod(lambda **kwargs: kwargs)
+        ThinkingConfig = staticmethod(lambda **kwargs: kwargs)
+
+    class FakeModels:
+        def generate_content(self, **kwargs):
+            calls.append(kwargs)
+            if len(calls) == 1:
+                raise RuntimeError("429 RESOURCE_EXHAUSTED retry in 1.5s")
+            return SimpleNamespace(text='{"summary": []}')
+
+    llm = object.__new__(GeminiLLM)
+    llm._types = FakeTypes
+    llm._client = SimpleNamespace(models=FakeModels())
+    llm._model = "report-model"
+
+    monkeypatch.setattr("carepal.llm.time.sleep", delays.append)
+
+    assert llm.generate_json("system", "user") == '{"summary": []}'
+    assert len(calls) == 2
+    assert delays == [1.5]
 
 
 def test_weekly_stats_and_number_check():
