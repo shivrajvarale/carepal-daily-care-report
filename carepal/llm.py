@@ -74,7 +74,7 @@ class GeminiLLM:
                 # Honour provider retry hints when present; otherwise use
                 # bounded exponential backoff. A 429 quota response may need
                 # a longer pause than ordinary transient server errors.
-                retry_hint = re.search(r"retry(?:Delay|_delay)[^0-9]{0,12}([0-9]+(?:\\.[0-9]+)?)\\s*s", msg, re.I)
+                retry_hint = re.search(r"retry(?:Delay|_delay)[^0-9]{0,12}([0-9]+(?:\.[0-9]+)?)\s*s", msg, re.I)
                 if retry_hint:
                     delay = float(retry_hint.group(1))
                 else:
