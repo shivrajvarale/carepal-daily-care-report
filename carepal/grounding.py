@@ -1,36 +1,33 @@
 """Verification layer: the model is not trusted, its output is checked.
 
-What is checked (all deterministic, no second LLM call):
-1. Every quote must be a verbatim substring of the note (after harmless
-   normalisation: case, whitespace, unicode form, Devanagari digits).
-2. Vital values must contain the numbers that appear in the quote.
-3. Summary lines need >=1 valid quote, and every number written in a summary
-   line must exist in the note (catches invented figures, even when the
-   text is in another language).
-4. Facts that fail are removed and listed in ``rejected`` -- never silently
-   kept.
+This is deterministic validation, not a clinical interpretation engine. It
+checks source grounding and basic structural consistency; it cannot prove
+that a quoted phrase was understood correctly.
 """
 from __future__ import annotations
 
 import re
 import unicodedata
 
-from .schema import (
-    DailyReport,
-    Extraction,
-    Rejected,
-    Vitals,
-)
+from .schema import DailyReport, Extraction, Rejected, Vitals
 
 _DEVANAGARI_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
-_PUNCT_EDGES = " \t\r\n\"'“”‘’.,;:!?-–—()[]"
+_PUNCT_EDGES = " \\t\\r\\n\\\"'“”‘’.,;:!?-–—()[]"
+_NUM = re.compile(r"\\d+(?:[.,]\\d+)?")
+# Words which explicitly negate the presence/measurement of a vital. These
+# are intentionally conservative: uncertain language is left for a human.
+_NEGATION_PATTERNS = (
+    re.compile(r"\\b(?:no|not|without|never|denies|denied|absent)\\b", re.I),
+    re.compile(r"(?:नहीं|नही|नहीं है|नही है|नहीं था|नही था|नहीं हुई|नही हुई)"),
+    re.compile(r"\\b(?:nahi|nahin|nhi|nahi hai|nahin hai)\\b", re.I),
+)
 
 
 def normalise(text: str) -> str:
-    """Normalise for *comparison only* (never for display)."""
+    """Normalise for comparison only (never for display)."""
     text = unicodedata.normalize("NFC", text).translate(_DEVANAGARI_DIGITS)
     text = text.casefold()
-    text = re.sub(r"\s+", " ", text)
+    text = re.sub(r"\\s+", " ", text)
     return text.strip(_PUNCT_EDGES)
 
 
@@ -41,24 +38,13 @@ def quote_in_note(quote: str, note: str) -> bool:
     return q in normalise(note)
 
 
-_NUM = re.compile(r"\d+(?:[.,]\d+)?")
-
-
 def numbers_in(text: str) -> set[str]:
     t = unicodedata.normalize("NFC", text).translate(_DEVANAGARI_DIGITS)
     return {n.replace(",", ".") for n in _NUM.findall(t)}
 
 
-# Words that turn into digits in a summary but may be written as words in the
-# note ("ek", "two"). Small whitelist so "one meal" is not flagged as invented.
-_SMALL_NUMBER_WORDS = {"1", "2", "3", "4", "5"}
-
-
-def _check_numbers(summary_text: str, note: str) -> set[str]:
-    """Numbers present in the summary text but absent from the note."""
-    note_nums = numbers_in(note)
-    missing = numbers_in(summary_text) - note_nums
-    return {m for m in missing if m not in _SMALL_NUMBER_WORDS}
+def _has_negation(text: str) -> bool:
+    return any(pattern.search(text) for pattern in _NEGATION_PATTERNS)
 
 
 def _verify_vitals(v: Vitals, note: str, rejected: list[Rejected]) -> Vitals:
@@ -71,11 +57,31 @@ def _verify_vitals(v: Vitals, note: str, rejected: list[Rejected]) -> Vitals:
         if not quote_in_note(item.quote, note):
             rejected.append(Rejected(where=where, reason="quote not found in note", content=item.value))
             continue
-        # every number in the value must be in the quote -> no invented readings
-        extra = numbers_in(item.value) - numbers_in(item.quote)
+
+        quote_numbers = numbers_in(item.quote)
+        value_numbers = numbers_in(item.value)
+
+        # A vital is a measurement, not a qualitative phrase. Requiring a
+        # numeric source prevents phrases such as "no fever" becoming a
+        # fabricated temperature or a qualitative value like "normal".
+        if not quote_numbers or not value_numbers:
+            rejected.append(
+                Rejected(
+                    where=where,
+                    reason="vital measurement has no numeric value in its source quote",
+                    content=item.value,
+                )
+            )
+            continue
+
+        extra = value_numbers - quote_numbers
         if extra:
             rejected.append(
-                Rejected(where=where, reason=f"value has numbers not in quote: {sorted(extra)}", content=item.value)
+                Rejected(
+                    where=where,
+                    reason=f"value has numbers not in quote: {sorted(extra)}",
+                    content=item.value,
+                )
             )
             continue
         setattr(cleaned, name, item)
@@ -101,7 +107,18 @@ def verify(note: str, ex: Extraction, summary_language: str, date: str | None = 
     out = Extraction()
     out.vitals = _verify_vitals(ex.vitals, note, rejected)
     out.meals = _keep_grounded(ex.meals, "meals", note, rejected)
-    out.medicines = _keep_grounded(ex.medicines, "medicines", note, rejected)
+
+    # A medicine can have a grounded name/status quote but an unsupported
+    # dose. Keep the grounded medicine and drop only the unsafe dose.
+    for i, medicine in enumerate(_keep_grounded(ex.medicines, "medicines", note, rejected)):
+        if medicine.dose and numbers_in(medicine.dose) - numbers_in(medicine.quote):
+            warnings.append(
+                f"Removed unsupported dose '{medicine.dose}' for {medicine.name}; please verify against the medication record."
+            )
+            out.medicines.append(medicine.model_copy(update={"dose": None}))
+        else:
+            out.medicines.append(medicine)
+
     out.activities = _keep_grounded(ex.activities, "activities", note, rejected)
     out.concerns = _keep_grounded(ex.concerns, "concerns", note, rejected)
 
@@ -111,18 +128,12 @@ def verify(note: str, ex: Extraction, summary_language: str, date: str | None = 
         else:
             rejected.append(Rejected(where="mood", reason="quote not found in note", content=ex.mood.value))
 
-    # medicine doses must come from the note
-    for m in out.medicines:
-        if m.dose and numbers_in(m.dose) - numbers_in(m.quote):
-            warnings.append(f"Dose '{m.dose}' for {m.name} has a number not found in its quote - please check.")
-
-    # summary
     for i, line in enumerate(ex.summary):
         good = [q for q in line.evidence if quote_in_note(q, note)]
         if not good:
             rejected.append(Rejected(where=f"summary[{i}]", reason="no evidence quote found in note", content=line.text))
             continue
-        bad_nums = _check_numbers(line.text, note)
+        bad_nums = numbers_in(line.text) - numbers_in(note)
         if bad_nums:
             rejected.append(
                 Rejected(where=f"summary[{i}]", reason=f"numbers not in note: {sorted(bad_nums)}", content=line.text)
