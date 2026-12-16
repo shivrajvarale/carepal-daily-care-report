@@ -130,6 +130,7 @@ Free-tier API quotas limit how fast the evaluation can run. If some notes fail w
 ## AI tools used
 
 - Gemini (`gemini-3.5-flash-lite`) is the runtime model for transcription, extraction and summary writing.
+- The successful evaluation notes took 7.5 seconds each at the median (28 successful notes).
 - **Claude (Anthropic)**: used while building - to plan the architecture, draft code, tests and this README. I reviewed and ran the code and tests myself.
 
 ## Repo layout
